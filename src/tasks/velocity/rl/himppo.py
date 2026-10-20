@@ -518,12 +518,8 @@ class HIM_PPO(PPO):
       raise ValueError(
         f"Velocity group '{velocity_obs_group}' must have shape [N, 3], got {tuple(velocity_observation.shape)}"
       )
-    if source_observation.shape[-1] != target_observation.shape[-1]:
-      raise ValueError(
-        "Source and target one-step observations must have the same dimension for this HIM configuration: "
-        f"{source_observation.shape[-1]} != {target_observation.shape[-1]}"
-      )
-
+    # Source history and privileged next state have distinct input spaces.
+    # Only their latent dimensions must match (checked in HIM_PPO.__init__).
     source_encoder_class = resolve_callable(source_encoder_cfg.pop("class_name"))
     target_encoder_class = resolve_callable(target_encoder_cfg.pop("class_name"))
     source_encoder = source_encoder_class(

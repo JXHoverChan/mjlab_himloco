@@ -1,5 +1,6 @@
 """Script to train RL agent with RSL-RL."""
 
+import json
 import logging
 import os
 import sys
@@ -30,7 +31,7 @@ class TrainConfig:
   action_rate_weight: float | None = None
   """Optional override for the velocity task's action-rate reward weight."""
   reward_profile: RewardProfile | None = None
-  """HIM reward variant; task default is baseline_v2. Legacy restores old rewards."""
+  """HIM reward variant; task default is baseline_v2. Legacy restores local old rewards."""
   checkpoint_file: str | None = None
   """Explicit local checkpoint to continue training, independent of the new log root."""
   freeze_curriculum: bool = False
@@ -42,6 +43,11 @@ class TrainConfig:
   enable_nan_guard: bool = False
   log_root: str = "logs/rsl_rl"
   """Root directory under which experiment logs are written."""
+  run_directory_file: str | None = None
+  """Optional machine-readable run-directory pointer for post-training automation.
+
+  This records the selected directory; it never changes the normal logs layout.
+  """
   torchrunx_log_dir: str | None = None
   wandb_run_path: str | None = None
   wandb_checkpoint_name: str | None = None
@@ -220,6 +226,12 @@ def launch_training(task_id: str, args: TrainConfig | None = None):
   if args.agent.run_name:
     log_dir_name += f"_{args.agent.run_name}"
   log_dir = log_root_path / log_dir_name
+  if args.run_directory_file is not None:
+    pointer = Path(args.run_directory_file).expanduser().resolve()
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    with pointer.open("x") as stream:
+      json.dump({"task": task_id, "run_dir": str(log_dir)}, stream, indent=2)
+      stream.write("\n")
 
   # Select GPUs based on CUDA_VISIBLE_DEVICES and user specification.
   selected_gpus, num_gpus = select_gpus(args.gpu_ids)

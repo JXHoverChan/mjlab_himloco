@@ -36,7 +36,7 @@ def test_boundary_uses_actual_grid_and_catches_the_captured_freefall_position():
   assert not out_of_terrain_bounds(env).any()
 
 
-@pytest.mark.parametrize("group", ["actor", "critic", "target_encoder"])
+@pytest.mark.parametrize("group", ["actor", "critic"])
 def test_nonzero_low_yaw_and_translation_keep_the_motion_phase(group):
   command = torch.tensor([[0., 0., 0.], [0., 0., .05], [0., 0., -.05], [.05, 0., 0.]])
   env = SimpleNamespace(
@@ -70,7 +70,7 @@ def make_reward_env(command):
 def test_standing_objectives_do_not_compete_with_small_nonzero_commands(term_name):
   command = torch.tensor([[0., 0., 0.], [0., 0., .05], [0., 0., -.05], [.05, 0., 0.]])
   env = make_reward_env(command)
-  term = HIMloco_Go2_env_cfg().rewards[term_name]
+  term = HIMloco_Go2_env_cfg(reward_profile="baseline_v2").rewards[term_name]
   func = term.func(term, env) if isinstance(term.func, type) else term.func
   value = func(env, **term.params)
   assert value[0] > 0
@@ -80,7 +80,7 @@ def test_standing_objectives_do_not_compete_with_small_nonzero_commands(term_nam
 def test_tracking_precision_has_independent_forward_lateral_and_yaw_scales():
   command = torch.tensor([[.15, 0., 0.], [0., .15, 0.], [0., -.15, 0.], [0., 0., .2], [0., 0., -.2]])
   env = make_reward_env(command)
-  cfg = HIMloco_Go2_env_cfg()
+  cfg = HIMloco_Go2_env_cfg(reward_profile="baseline_v2")
   linear, angular = cfg.rewards["track_linear_velocity"], cfg.rewards["track_angular_velocity"]
   xy_reward = linear.func(env, **linear.params)
   yaw_reward = angular.func(env, **angular.params)

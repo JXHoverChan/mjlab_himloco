@@ -29,7 +29,7 @@ from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
 from src.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
 from src.tasks.velocity import mdp as local_mdp
-from src.tasks.velocity.mdp.reward_profiles import apply_him_reward_profile
+from src.tasks.velocity.mdp.reward_profiles import RewardProfile, apply_him_reward_profile
 from src.tasks.velocity.mdp.stratified_velocity_command import StratifiedVelocityCommandCfg
 
 TerrainType = Literal["rough", "obstacles"]
@@ -214,9 +214,26 @@ def unitree_go2_flat_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
   return cfg
 
-def HIMloco_Go2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
-  """Create the Go2 velocity configuration used by the HIM policy."""
+def HIMloco_Go2_env_cfg(
+  play: bool = False,
+  reward_profile: RewardProfile = "baseline_v2",
+) -> ManagerBasedRlEnvCfg:
+  """Current Go2 HIM task; experiment versions live in run metadata, not factories.
+
+  2026-10-19 (2.3): retain the recorded 2.2 task/rewards/curricula and train
+  from scratch, using the 45D next-state target/root velocity of 3.1.
+  Historical task configurations remain in each training run's params/env.yaml.
+  """
   cfg = unitree_go2_rough_env_cfg(play=play)
+
+  # Retain 2.2's 0--10 cm training stairs, not 3.1's 5--30 cm setting.
+  # Copy the nested preset so changing this task cannot mutate other tasks.
+  assert cfg.scene.terrain is not None
+  assert cfg.scene.terrain.terrain_generator is not None
+  terrain_generator = deepcopy(cfg.scene.terrain.terrain_generator)
+  for name in ("pyramid_stairs", "pyramid_stairs_inv"):
+    terrain_generator.sub_terrains[name].step_height_range = (0.0, 0.1)
+  cfg.scene.terrain.terrain_generator = terrain_generator
 
   cfg.terminations["terrain_bounds"] = TerminationTermCfg(
     func=local_mdp.out_of_terrain_bounds,
@@ -227,7 +244,9 @@ def HIMloco_Go2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
   if not play:
     # Sampling runs at every command timer expiry, not just episode reset.
-    cfg.commands["twist"] = StratifiedVelocityCommandCfg(**vars(cfg.commands["twist"]))
+    cfg.commands["twist"] = StratifiedVelocityCommandCfg(
+      **vars(cfg.commands["twist"]), record_task_metrics_before_reset=False,
+    )
     cfg.curriculum["terrain_levels"] = CurriculumTermCfg(
       func=local_mdp.AdaptiveTerrainCurriculum,
       params={
@@ -265,14 +284,20 @@ def HIMloco_Go2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
           "lin_vel_y": (-1.5, 1.5),
           "ang_vel_z": (-1.5, 1.5),
         },
-        "error_up_threshold": 0.75,
+        "error_up_threshold": 0.7,
         "error_down_threshold": 1.0,
         "level_step": 0.025,
         "update_every_episodes": 4096,
       },
     )
-
+  # mjlab clamps 10 to row 9: initialize uniformly over training levels 0..9,
+  # exactly as recorded for 2.2. Do not introduce a new easy-start curriculum.
   cfg.scene.terrain.max_init_terrain_level = 10
+  twist_cmd = cfg.commands["twist"]
+  assert isinstance(twist_cmd, UniformVelocityCommandCfg)
+  twist_cmd.ranges.lin_vel_x = (-1.5, 2.5)
+  twist_cmd.ranges.lin_vel_y = (-1.5, 1.5)
+  twist_cmd.ranges.ang_vel_z = (-1.5, 1.5)
 
   # Measure foot clearance relative to the local terrain, not world z.
   site_names = ("FR", "FL", "RR", "RL")
@@ -321,11 +346,19 @@ def HIMloco_Go2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg.observations["actor"].history_length = 5
   cfg.observations["actor"].flatten_history_dim = False
 
-  # Target is the same one-step observation space, evaluated after env.step().
-  # It is kept clean so the target branch supplies the contrastive teacher signal.
-  target_enc_terms = deepcopy(cfg.observations["actor"].terms)
+  # HIM's target describes the next physical state, without commands or phase.
+  # Its 42 proprioceptive values plus true body-frame linear velocity form a
+  # clean 45D teacher input; the source retains its 47D actor history.
+  target_enc_terms = {
+    name: deepcopy(cfg.observations["actor"].terms[name])
+    for name in (
+      "base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions",
+    )
+  }
   for term in target_enc_terms.values():
     term.noise = None
+  velocity_term = ObservationTermCfg(func=envs_mdp.base_lin_vel)
+  target_enc_terms["base_lin_vel"] = deepcopy(velocity_term)
   cfg.observations["target_encoder"] = ObservationGroupCfg(
     terms=target_enc_terms,
     concatenate_terms=True,
@@ -333,21 +366,16 @@ def HIMloco_Go2_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     history_length=0,
   )
 
-  # Clean privileged velocity target for the source encoder's auxiliary head.
+  # Supervise the source head with the same root-link velocity as the target,
+  # rather than the velocity of the offset IMU site.
   cfg.observations["velocity"] = ObservationGroupCfg(
-    terms={
-      "base_lin_vel": ObservationTermCfg(
-        func=mdp.builtin_sensor,
-        params={"sensor_name": "robot/imu_lin_vel"},
-      ),
-    },
+    terms={"base_lin_vel": velocity_term},
     concatenate_terms=True,
     enable_corruption=False,
     history_length=0,
   )
 
-  # Separate tracking objectives from stability constraints; reserve pose for rest.
-  apply_him_reward_profile(cfg, "baseline_v2")
+  apply_him_reward_profile(cfg, reward_profile)
 
   # Apply play mode overrides.
   if play:

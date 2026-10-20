@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import math
 import os
 import struct
 from collections.abc import Mapping
@@ -112,6 +113,21 @@ class JoystickSettings:
   deadzone: float = 0.08
   scale: float = 1.0
   zero_button: int = 0
+  speed_button: int = 3
+  speed_scales: tuple[float, ...] = (0.25, 0.5, 1.0)
+  speed_index: int = -1
+
+  def __post_init__(self) -> None:
+    if (not self.speed_scales or
+        any(not math.isfinite(x) or not 0 < x <= 1 for x in self.speed_scales) or
+        any(a >= b for a, b in zip(self.speed_scales, self.speed_scales[1:]))):
+      raise ValueError("手柄速度档位倍率必须有限、严格递增，且在 (0, 1] 内。")
+    if self.speed_index < -1 or self.speed_index >= len(self.speed_scales):
+      raise ValueError("手柄起始档位索引超出范围；0 为第一档，-1 为最后一档。")
+    if self.speed_button < -1:
+      raise ValueError("手柄调档按键必须非负，或使用 -1 禁用。")
+    if self.speed_button >= 0 and self.speed_button == self.zero_button:
+      raise ValueError("手柄调档和归零必须使用不同按键。")
 
 
 class LinuxJoystick:
@@ -120,6 +136,7 @@ class LinuxJoystick:
   def __init__(self, device: str, settings: JoystickSettings) -> None:
     self.device = device
     self.settings = settings
+    self._speed_index = settings.speed_index if settings.speed_index >= 0 else len(settings.speed_scales) - 1
     self._fd: int | None = None
     self._pending = bytearray()
     self._axes: dict[int, float] = {}
@@ -151,6 +168,7 @@ class LinuxJoystick:
       f"[INFO] Joystick: {self.name} ({self.device}), "
       f"axes={self.axis_count}, buttons={self.button_count}"
     )
+    self._print_speed_state()
 
   def _read_name(self) -> str:
     assert self._fd is not None
@@ -174,6 +192,41 @@ class LinuxJoystick:
         f"Joystick zero button {self.settings.zero_button} is unavailable; "
         f"device has {self.button_count} buttons. Use -1 to disable it."
       )
+    if self.settings.speed_button >= self.button_count:
+      raise ValueError(
+        f"手柄调档按键 {self.settings.speed_button} 不可用；设备只有 "
+        f"{self.button_count} 个按键。可用 -1 禁用调档。"
+      )
+
+  def speed_state(self) -> dict:
+    """Current gear and reachable full-stick limits; no policy actions are scaled."""
+    speed_scale = self.settings.speed_scales[self._speed_index]
+    full_scale = min(self.settings.scale, 1.0) * speed_scale
+    return {
+      "index": self._speed_index,
+      "count": len(self.settings.speed_scales),
+      "scale": speed_scale,
+      "effective_scale": full_scale,
+      "command_ranges": [(lower * full_scale, upper * full_scale)
+                         for lower, upper in self.settings.command_ranges],
+    }
+
+  def _print_speed_state(self) -> None:
+    state = self.speed_state()
+    ranges = "，".join(
+      f"{name}=[{lower:+.2f}, {upper:+.2f}] {unit}"
+      for name, unit, (lower, upper) in zip(
+        ("vx", "vy", "wz"), ("m/s", "m/s", "rad/s"), state["command_ranges"], strict=True
+      )
+    )
+    print(f"[手柄] 速度档位 {state['index'] + 1}/{state['count']}，"
+          f"档位倍率 {state['scale']:.0%}，有效倍率 {state['effective_scale']:.0%}；{ranges}", flush=True)
+
+  def _on_button_press(self, number: int) -> None:
+    """Handle a rising edge, never an INIT event or a held-button snapshot."""
+    if number == self.settings.speed_button:
+      self._speed_index = (self._speed_index + 1) % len(self.settings.speed_scales)
+      self._print_speed_state()
 
   def _poll_events(self) -> None:
     assert self._fd is not None
@@ -192,12 +245,16 @@ class LinuxJoystick:
     complete_size = len(self._pending) - len(self._pending) % event_size
     for offset in range(0, complete_size, event_size):
       _, raw_value, event_type, number = _EVENT.unpack_from(self._pending, offset)
+      initialization = bool(event_type & JS_EVENT_INIT)
       event_type &= ~JS_EVENT_INIT
       if event_type == JS_EVENT_AXIS:
         normalized = max(-1.0, min(1.0, raw_value / 32767.0))
         self._axes[number] = normalized
       elif event_type == JS_EVENT_BUTTON:
-        self._buttons[number] = raw_value != 0
+        pressed = raw_value != 0
+        if pressed and not self._buttons.get(number, False) and not initialization:
+          self._on_button_press(number)
+        self._buttons[number] = pressed
     del self._pending[:complete_size]
 
   def update_command(self, command: Any, env_id: int) -> None:
@@ -217,7 +274,9 @@ class LinuxJoystick:
     else:
       values = map_axes_to_command(
         self._axes,
-        self.settings.command_ranges,
+        tuple((lower * self.settings.speed_scales[self._speed_index],
+               upper * self.settings.speed_scales[self._speed_index])
+              for lower, upper in self.settings.command_ranges),
         forward_axis=self.settings.forward_axis,
         lateral_axis=self.settings.lateral_axis,
         yaw_axis=self.settings.yaw_axis,

@@ -128,8 +128,12 @@ def unitree_go2_him_runner_cfg() -> RslRlOnPolicyRunnerCfg:
       estimation_loss_coef=1.0,
       swap_loss_coef=1.0,
     ),
+    # 2026-10-19: 2.3 starts from scratch; the version labels a run, not a cfg.
+    seed=42,
+    run_name="Go2-HIM-Rough-2.3",
+    resume=False,
     experiment_name="go2_him",
     save_interval=100,
     num_steps_per_env=24,
-    max_iterations=10001,
+    max_iterations=20001,
   )

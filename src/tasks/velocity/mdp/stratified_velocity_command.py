@@ -27,6 +27,15 @@ class StratifiedVelocityCommand(UniformVelocityCommand):
     self.task_steps = torch.zeros(shape, device=self.device)
     self.task_xy_error_sum = torch.zeros_like(self.task_steps)
     self.task_yaw_error_sum = torch.zeros_like(self.task_steps)
+    self.task_tracking_reward_sum = torch.zeros_like(self.task_steps)
+    self.curriculum_steps = torch.zeros(self.num_envs, device=self.device)
+    self.curriculum_tracking_reward_sum = torch.zeros_like(self.curriculum_steps)
+    self.curriculum_xy_error_sum = torch.zeros_like(self.curriculum_steps)
+    self._curriculum_range_version = 0
+    self.command_range_version = torch.zeros(
+      self.num_envs, dtype=torch.long, device=self.device,
+    )
+    self._task_env_ids = torch.arange(self.num_envs, device=self.device)
     self._record_samples = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
     self.configure_sampling(DEFAULT_COMMAND_PROBABILITIES, (0.2, 0.8), (0.05, 1.0))
 
@@ -59,6 +68,7 @@ class StratifiedVelocityCommand(UniformVelocityCommand):
     )
     self.vel_command_b[env_ids] = values
     self.mode[env_ids] = modes
+    self.command_range_version[env_ids] = self._curriculum_range_version
     combined = modes == STRATIFIED_COMMAND_MODES.index("combined")
     # Only the full-range task retains the original heading feedback mode.
     self.is_heading_env[env_ids] &= combined
@@ -76,7 +86,13 @@ class StratifiedVelocityCommand(UniformVelocityCommand):
 
   def _update_metrics(self):
     super()._update_metrics()
+    if self.cfg.record_task_metrics_before_reset:
+      # MetricsManager records these on the terminal state, before any reset.
+      return
     ids = self._record_samples.nonzero(as_tuple=False).flatten()
+    self._record_task_errors(ids)
+
+  def _record_task_errors(self, ids):
     modes = self.mode[ids]
     xy_error = torch.linalg.vector_norm(
       self.vel_command_b[ids, :2] - self.robot.data.root_link_lin_vel_b[ids, :2], dim=-1,
@@ -87,20 +103,48 @@ class StratifiedVelocityCommand(UniformVelocityCommand):
     self.task_steps[ids, modes] += 1
     self.task_xy_error_sum[ids, modes] += xy_error
     self.task_yaw_error_sum[ids, modes] += yaw_error
+    return xy_error
+
+  def record_tracking_step(self, tracking_reward):
+    """Record the raw objective under the command that drove this control step."""
+    if not self.cfg.record_task_metrics_before_reset:
+      raise ValueError("record_tracking_step requires pre-reset task metrics")
+    if tracking_reward.shape != (self.num_envs,):
+      raise ValueError("tracking reward must have shape (num_envs,)")
+    ids = self._task_env_ids
+    xy_error = self._record_task_errors(ids)
+    self.task_tracking_reward_sum[ids, self.mode] += tracking_reward
+    combined = self.mode == STRATIFIED_COMMAND_MODES.index("combined")
+    current_range = self.command_range_version == self._curriculum_range_version
+    selected = combined & current_range
+    self.curriculum_steps += selected.to(self.curriculum_steps.dtype)
+    self.curriculum_tracking_reward_sum += torch.where(selected, tracking_reward, 0.0)
+    self.curriculum_xy_error_sum += torch.where(selected, xy_error, 0.0)
+
+  def advance_curriculum_range(self):
+    """Start a new scoring distribution without replacing in-flight commands."""
+    self._curriculum_range_version += 1
+    self.curriculum_steps.zero_()
+    self.curriculum_tracking_reward_sum.zero_()
+    self.curriculum_xy_error_sum.zero_()
 
   def sampling_metrics(self, env_ids):
     steps = self.task_steps[env_ids].sum(0)
     xy_sum = self.task_xy_error_sum[env_ids].sum(0)
     yaw_sum = self.task_yaw_error_sum[env_ids].sum(0)
+    reward_sum = self.task_tracking_reward_sum[env_ids].sum(0)
     packed = torch.stack((steps / steps.sum().clamp_min(1),
                           xy_sum / steps.clamp_min(1),
-                          yaw_sum / steps.clamp_min(1), steps), dim=1).cpu().tolist()
+                          yaw_sum / steps.clamp_min(1), steps,
+                          reward_sum / steps.clamp_min(1)), dim=1).cpu().tolist()
     metrics = {}
-    for name, (fraction, xy, yaw, samples) in zip(STRATIFIED_COMMAND_MODES, packed, strict=True):
+    for name, (fraction, xy, yaw, samples, reward) in zip(STRATIFIED_COMMAND_MODES, packed, strict=True):
       metrics[f"fraction_{name}"] = fraction
       metrics[f"xy_error_{name}"] = xy
       metrics[f"yaw_error_{name}"] = yaw
       metrics[f"samples_{name}"] = samples
+      if self.cfg.record_task_metrics_before_reset:
+        metrics[f"tracking_reward_{name}"] = reward
     return metrics
 
   def reset(self, env_ids):
@@ -108,10 +152,17 @@ class StratifiedVelocityCommand(UniformVelocityCommand):
     self.task_steps[env_ids] = 0
     self.task_xy_error_sum[env_ids] = 0
     self.task_yaw_error_sum[env_ids] = 0
+    self.task_tracking_reward_sum[env_ids] = 0
+    self.curriculum_steps[env_ids] = 0
+    self.curriculum_tracking_reward_sum[env_ids] = 0
+    self.curriculum_xy_error_sum[env_ids] = 0
     return extras
 
 
 @dataclass(kw_only=True)
 class StratifiedVelocityCommandCfg(UniformVelocityCommandCfg):
+  record_task_metrics_before_reset: bool = False
+  """Use the configured per-step metric callback instead of post-reset scoring."""
+
   def build(self, env):
     return StratifiedVelocityCommand(self, env)

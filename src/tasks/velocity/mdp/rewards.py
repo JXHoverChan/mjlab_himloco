@@ -132,6 +132,81 @@ def roll_pitch_velocity_l2(
   return torch.sum(asset.data.root_link_ang_vel_b[:, :2] ** 2, dim=1)
 
 
+class him_joint_acceleration_l2:
+  """HIM's joint-velocity difference over one policy step, not solver qacc."""
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    asset_cfg = cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG)
+    asset: Entity = env.scene[asset_cfg.name]
+    self.previous_velocity = torch.zeros_like(asset.data.joint_vel[:, asset_cfg.joint_ids])
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  ) -> torch.Tensor:
+    asset: Entity = env.scene[asset_cfg.name]
+    velocity = asset.data.joint_vel[:, asset_cfg.joint_ids]
+    acceleration = (velocity - self.previous_velocity) / env.step_dt
+    self.previous_velocity.copy_(velocity)
+    return acceleration.square().sum(dim=1)
+
+  def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
+    if env_ids is None:
+      env_ids = slice(None)
+    self.previous_velocity[env_ids] = 0.0
+
+
+def joint_power_l1(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Sum absolute mechanical joint power using actuator forces in joint space."""
+  asset: Entity = env.scene[asset_cfg.name]
+  torque = asset.data.qfrc_actuator[:, asset_cfg.joint_ids]
+  velocity = asset.data.joint_vel[:, asset_cfg.joint_ids]
+  return (torque.abs() * velocity.abs()).sum(dim=1)
+
+
+def base_height_above_terrain_l2(
+  env: ManagerBasedRlEnv,
+  target_height: float,
+  sensor_name: str,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """HIM body-height error against the mean ground height beneath the base.
+
+  The sensor is a downward yaw-aligned ray grid covering the base footprint.
+  Heights are vertical distances to actual terrain hits, not world-Z targets.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  ground_z = env.scene[sensor_name].data.hit_pos_w[..., 2].mean(dim=1)
+  height = asset.data.root_link_pos_w[:, 2] - ground_z
+  return (height - target_height).square()
+
+
+def feet_clearance_body_frame(
+  env: ManagerBasedRlEnv,
+  target_height: float,
+  asset_cfg: SceneEntityCfg,
+) -> torch.Tensor:
+  """Original HIM foot-height error squared, weighted by relative XY speed.
+
+  Match the authors' translated and rotated foot coordinates and velocities:
+  subtract the base position/linear velocity and rotate into the base frame.
+  The velocity convention does not subtract an angular-velocity cross term.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  foot_position = asset.data.site_pos_w[:, asset_cfg.site_ids] - asset.data.root_link_pos_w[:, None]
+  foot_velocity = asset.data.site_lin_vel_w[:, asset_cfg.site_ids] - asset.data.root_link_lin_vel_w[:, None]
+  orientation = asset.data.root_link_quat_w[:, None].expand(-1, foot_position.shape[1], -1)
+  position_b = quat_apply_inverse(orientation, foot_position)
+  velocity_b = quat_apply_inverse(orientation, foot_velocity)
+  height_error = (position_b[..., 2] - target_height).square()
+  horizontal_speed = torch.linalg.vector_norm(velocity_b[..., :2], dim=-1)
+  return (height_error * horizontal_speed).sum(dim=1)
+
+
 def terrain_progress(
   env: ManagerBasedRlEnv,
   command_name: str,

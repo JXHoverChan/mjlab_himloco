@@ -10,17 +10,19 @@ from src.tasks.velocity.config.go2.env_cfgs import (
 )
 from src.tasks.velocity.mdp.curriculums import (
   DEFAULT_COMMAND_PROBABILITIES, STRATIFIED_COMMAND_MODES,
-  StratifiedVelocityCurriculum, sample_stratified_velocity_commands,
+  RewardBasedVelocityCurriculum, StratifiedVelocityCurriculum,
+  record_stratified_tracking_reward, sample_stratified_velocity_commands,
 )
 from src.tasks.velocity.mdp.stratified_velocity_command import (
   StratifiedVelocityCommand, StratifiedVelocityCommandCfg,
 )
 
 
-def make_term(n=64):
+def make_term(n=64, *, pre_reset_metrics=False):
   cfg = StratifiedVelocityCommandCfg(
     entity_name="robot", resampling_time_range=(3., 8.), heading_command=True,
     rel_heading_envs=1.,
+    record_task_metrics_before_reset=pre_reset_metrics,
     ranges=UniformVelocityCommandCfg.Ranges((-.5, 1.), (-.5, .5), (-.5, .5), (-3.14, 3.14)),
   )
   data = SimpleNamespace(root_link_lin_vel_b=torch.zeros(n, 3),
@@ -31,6 +33,12 @@ def make_term(n=64):
   term = StratifiedVelocityCommand(cfg, env)
   env.command_manager = SimpleNamespace(get_term=lambda _: term)
   return term, env
+
+
+def legacy_curriculum_params():
+  params = HIMloco_Go2_env_cfg().curriculum["command_vel"].params.copy()
+  params.update(error_up_threshold=.75, error_down_threshold=1.)
+  return params
 
 
 def test_sampling_preserves_task_constraints_and_coverage_at_both_range_limits():
@@ -89,7 +97,7 @@ def test_timer_resampling_keeps_pure_yaw_and_low_translation_out_of_heading_cont
 
 def test_range_promotion_scores_combined_samples_without_standing_or_yaw_dilution():
   term, env = make_term(4)
-  params = HIMloco_Go2_env_cfg().curriculum["command_vel"].params.copy()
+  params = legacy_curriculum_params()
   params["update_every_episodes"] = 2
   curriculum = StratifiedVelocityCurriculum(CurriculumTermCfg(func=StratifiedVelocityCurriculum, params=params), env)
   term.task_steps[0, 0] = 400
@@ -113,6 +121,8 @@ def test_configuration_changes_only_him_training_command_route():
   train, play, baseline = HIMloco_Go2_env_cfg(), HIMloco_Go2_env_cfg(play=True), unitree_go2_rough_env_cfg()
   assert isinstance(train.commands["twist"], StratifiedVelocityCommandCfg)
   assert train.curriculum["command_vel"].func is StratifiedVelocityCurriculum
+  assert not train.commands["twist"].record_task_metrics_before_reset
+  assert "him_raw_tracking_reward" not in train.metrics
   assert type(play.commands["twist"]) is UniformVelocityCommandCfg
   assert type(baseline.commands["twist"]) is UniformVelocityCommandCfg
   assert train.rewards["action_rate_l2"].weight == -.01
@@ -131,7 +141,7 @@ def test_invalid_mixture_or_unavailable_speed_band_is_rejected():
 
 def test_him_curriculum_covers_signed_low_yaw_without_heading_override():
   term, env = make_term(4096)
-  params = HIMloco_Go2_env_cfg().curriculum["command_vel"].params.copy()
+  params = legacy_curriculum_params()
   assert params["yaw_speed_band"] == (.05, 1.)
   StratifiedVelocityCurriculum(CurriculumTermCfg(func=StratifiedVelocityCurriculum, params=params), env)
   torch.manual_seed(43)
@@ -157,3 +167,81 @@ def test_low_yaw_band_still_requires_a_finite_positive_minimum(minimum):
   term, _ = make_term()
   with pytest.raises(ValueError, match="minimum"):
     term.configure_sampling(DEFAULT_COMMAND_PROBABILITIES, (.2, .8), (minimum, 1.))
+
+
+def make_reward_curriculum(n=2):
+  term, env = make_term(n, pre_reset_metrics=True)
+  # Test the alternate reward-based class explicitly, independently of the
+  # current task's error-based curriculum and anisotropic reward scales.
+  params = HIMloco_Go2_env_cfg().curriculum["command_vel"].params.copy()
+  params.pop("error_up_threshold")
+  params.pop("error_down_threshold")
+  params.update(reward_up_threshold=.8, update_every_episodes=2)
+  curriculum = RewardBasedVelocityCurriculum(
+    CurriculumTermCfg(func=RewardBasedVelocityCurriculum, params=params), env,
+  )
+  reward_cfg = HIMloco_Go2_env_cfg(reward_profile="paper_aligned").rewards["track_linear_velocity"]
+  env.command_manager.get_command = lambda _: term.command
+  env.reward_manager = SimpleNamespace(get_term_cfg=lambda _: reward_cfg)
+  term.mode[:] = STRATIFIED_COMMAND_MODES.index("combined")
+  return term, env, curriculum, reward_cfg
+
+
+@pytest.mark.parametrize("errors, expected_reward, expected_level", [
+  ([.2, .2], .85214379, .025),
+  ([0., .4], .76364621, 0.),
+])
+def test_mastery_averages_raw_rewards_not_exponential_of_mean_error(
+  errors, expected_reward, expected_level,
+):
+  term, env, curriculum, reward_cfg = make_reward_curriculum()
+  # The two cases have identical mean error but different mean rewards.
+  term.vel_command_b[:, 0] = torch.tensor(errors)
+  reward_cfg.weight = 17.
+  env.step_dt = .001
+  record_stratified_tracking_reward(env, "twist", "track_linear_velocity")
+  state = curriculum(env, torch.arange(2))
+  assert state["last_mean_error"] == pytest.approx(.2)
+  assert state["last_mean_tracking_reward"] == pytest.approx(expected_reward)
+  assert state["level"] == expected_level
+  assert state["last_update_steps"] == 2.
+
+
+def test_pre_reset_scoring_excludes_basic_modes_and_counts_terminal_step_once():
+  term, env, curriculum, _ = make_reward_curriculum(4)
+  term.mode[:] = torch.tensor([0, 4, 6, 6])
+  term.vel_command_b[2:, 0] = .2
+  values = record_stratified_tracking_reward(env, "twist", "track_linear_velocity")
+  torch.testing.assert_close(term.curriculum_steps, torch.tensor([0., 0., 1., 1.]))
+  # The command update/reset observation must not add another physical sample.
+  term.compute(.02)
+  term.compute(0., torch.tensor([0]))
+  assert term.task_steps.sum() == 4.
+  state = curriculum(env, torch.arange(4))
+  assert state["last_update_episodes"] == 2.
+  assert state["last_mean_tracking_reward"] == pytest.approx(values[2:].mean().item())
+  assert state["level"] == .025
+  saved = term.task_steps[1:].clone()
+  term.reset(torch.tensor([0]))
+  assert term.task_steps[0].sum() == 0.
+  assert torch.equal(term.task_steps[1:], saved)
+
+
+def test_new_range_does_not_score_in_flight_old_commands_and_bad_score_holds():
+  term, env, curriculum, _ = make_reward_curriculum()
+  record_stratified_tracking_reward(env, "twist", "track_linear_velocity")
+  assert curriculum(env, torch.arange(2))["level"] == .025
+  record_stratified_tracking_reward(env, "twist", "track_linear_velocity")
+  assert term.curriculum_steps.sum() == 0.
+  state = curriculum(env, torch.arange(2))
+  assert state["updated"] == 0.
+  # Resampling marks commands as belonging to the expanded range.
+  term.reset(torch.arange(2))
+  term.mode[:] = STRATIFIED_COMMAND_MODES.index("combined")
+  term.vel_command_b[:] = 0.
+  term.vel_command_b[:, 0] = .5
+  record_stratified_tracking_reward(env, "twist", "track_linear_velocity")
+  state = curriculum(env, torch.arange(2))
+  assert state["updated"] == 1.
+  assert state["promoted"] == 0.
+  assert state["level"] == .025

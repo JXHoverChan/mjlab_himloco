@@ -64,6 +64,13 @@ class PlayConfig:
   joystick_yaw_axis: int = 2
   joystick_deadzone: float = 0.08
   joystick_scale: float = 1.0
+  """基础摇杆输入倍率；当前速度档位另行缩放指令范围。"""
+  joystick_speed_button: int = 3
+  """按一下循环切换速度档位；-1 禁用。"""
+  joystick_speed_scales: tuple[float, ...] = (0.25, 0.5, 1.0)
+  """速度档倍率，必须严格递增且在 (0, 1] 内。"""
+  joystick_speed_index: int = -1
+  """起始档位索引：0 为第一档，-1 为最后一档（默认）。"""
   joystick_zero_button: int = 0
   """Button held to command zero velocity; use -1 to disable."""
   joystick_invert_forward: bool = True
@@ -582,6 +589,9 @@ def run_play(task_id: str, cfg: PlayConfig):
         deadzone=cfg.joystick_deadzone,
         scale=cfg.joystick_scale,
         zero_button=cfg.joystick_zero_button,
+        speed_button=cfg.joystick_speed_button,
+        speed_scales=cfg.joystick_speed_scales,
+        speed_index=cfg.joystick_speed_index,
       ),
     )
     if not 0 <= cfg.joystick_env_id < env.num_envs:

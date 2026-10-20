@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import torch
@@ -360,13 +361,8 @@ def commands_vel(
   }
 
 
-class AdaptiveVelocityCurriculum:
-  """Adapt velocity command ranges from completed-episode tracking error.
-
-  This is a stateful curriculum term. The curriculum manager calls it during
-  environment reset, before command metrics are cleared, so each completed
-  episode can contribute its normalized linear-velocity error to a window.
-  """
+class _VelocityRangeCurriculum:
+  """Shared range interpolation, without prescribing a mastery statistic."""
 
   _RANGE_NAMES = ("lin_vel_x", "lin_vel_y", "ang_vel_z")
 
@@ -384,14 +380,10 @@ class AdaptiveVelocityCurriculum:
           f"maximum_ranges[{name!r}] must contain initial_ranges[{name!r}]"
         )
 
-    self._error_up_threshold = float(cfg.params["error_up_threshold"])
-    self._error_down_threshold = float(cfg.params["error_down_threshold"])
     self._level_step = float(cfg.params["level_step"])
     self._update_every_episodes = int(cfg.params["update_every_episodes"])
-    if self._error_up_threshold >= self._error_down_threshold:
-      raise ValueError("error_up_threshold must be lower than error_down_threshold")
-    if self._error_up_threshold <= 0.0 or self._level_step <= 0.0:
-      raise ValueError("error_up_threshold and level_step must be positive")
+    if not math.isfinite(self._level_step) or not 0.0 < self._level_step <= 1.0:
+      raise ValueError("level_step must be finite and in (0, 1]")
     if self._update_every_episodes < 1:
       raise ValueError("update_every_episodes must be at least one")
 
@@ -401,14 +393,6 @@ class AdaptiveVelocityCurriculum:
     self._command_term = command_term
 
     self._level = 0.0
-    # 续练临时调整成 1
-    # self._level = 1.0
-
-
-    self._window_error_sum = 0.0
-    self._window_episode_count = 0
-    self._last_mean_error = 0.0
-    self._last_update_episode_count = 0
 
     # The command config starts at the maximum range in the base environment.
     # Apply the adaptive curriculum's initial range before the first reset.
@@ -420,7 +404,7 @@ class AdaptiveVelocityCurriculum:
       raise TypeError("velocity ranges must be mappings")
 
     ranges: dict[str, tuple[float, float]] = {}
-    for name in AdaptiveVelocityCurriculum._RANGE_NAMES:
+    for name in _VelocityRangeCurriculum._RANGE_NAMES:
       if name not in value:
         raise KeyError(f"velocity range {name!r} is missing")
       raw_range = value[name]
@@ -429,6 +413,8 @@ class AdaptiveVelocityCurriculum:
       if len(raw_range) != 2:
         raise ValueError(f"velocity range {name!r} must contain two values")
       lower, upper = float(raw_range[0]), float(raw_range[1])
+      if not math.isfinite(lower) or not math.isfinite(upper):
+        raise ValueError(f"velocity range {name!r} must contain finite bounds")
       if lower > upper:
         raise ValueError(f"velocity range {name!r} has lower bound above upper bound")
       ranges[name] = (lower, upper)
@@ -445,6 +431,23 @@ class AdaptiveVelocityCurriculum:
         initial[1] + level * (maximum[1] - initial[1]),
       )
       setattr(ranges, name, current)
+
+
+class AdaptiveVelocityCurriculum(_VelocityRangeCurriculum):
+  """Legacy range adaptation from completed-episode mean tracking error."""
+
+  def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv) -> None:
+    self._error_up_threshold = float(cfg.params["error_up_threshold"])
+    self._error_down_threshold = float(cfg.params["error_down_threshold"])
+    if self._error_up_threshold >= self._error_down_threshold:
+      raise ValueError("error_up_threshold must be lower than error_down_threshold")
+    if self._error_up_threshold <= 0.0:
+      raise ValueError("error_up_threshold must be positive")
+    super().__init__(cfg, env)
+    self._window_error_sum = 0.0
+    self._window_episode_count = 0
+    self._last_mean_error = 0.0
+    self._last_update_episode_count = 0
 
   def _collect_completed_episodes(
     self, env_ids: torch.Tensor | slice | None
@@ -548,6 +551,115 @@ class StratifiedVelocityCurriculum(AdaptiveVelocityCurriculum):
     state.update(self._command_term.sampling_metrics(ids))
     for name in self._RANGE_NAMES:
       lo, hi = getattr(self._command_term.cfg.ranges, name)
+      state[f"{name}_min"], state[f"{name}_max"] = lo, hi
+    return state
+
+
+def record_stratified_tracking_reward(
+  env: ManagerBasedRlEnv,
+  command_name: str,
+  reward_name: str,
+) -> torch.Tensor:
+  """Record the actual tracking objective before reset and command resampling.
+
+  Called once per physical control step by MetricsManager, immediately after
+  RewardManager. Evaluate the configured stateless tracking function directly:
+  its weight and dt scaling do not enter the curriculum's [0, 1] score.
+  """
+  term = env.command_manager.get_term(command_name)
+  reward_cfg = env.reward_manager.get_term_cfg(reward_name)
+  value = reward_cfg.func(env, **reward_cfg.params)
+  term.record_tracking_step(value)
+  return value
+
+
+class RewardBasedVelocityCurriculum(_VelocityRangeCurriculum):
+  """HIM's >80% tracking-reward mastery gate with stratified commands.
+
+  Completed episodes contribute all current-range combined-task steps,
+  including termination steps. Average rewards over those steps, not over
+  errors or reward-weighted episode returns. Keep the range when mastery is
+  insufficient; HIM's public command curriculum has no demotion rule.
+  """
+
+  def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv) -> None:
+    from .stratified_velocity_command import StratifiedVelocityCommand
+
+    self._reward_up_threshold = float(cfg.params["reward_up_threshold"])
+    if not math.isfinite(self._reward_up_threshold) or not 0.0 < self._reward_up_threshold < 1.0:
+      raise ValueError("reward_up_threshold must be finite and in (0, 1)")
+    super().__init__(cfg, env)
+    if not isinstance(self._command_term, StratifiedVelocityCommand):
+      raise TypeError("RewardBasedVelocityCurriculum requires StratifiedVelocityCommandCfg")
+    if not self._command_term.cfg.record_task_metrics_before_reset:
+      raise ValueError("Reward-based curriculum requires pre-reset task metrics")
+    self._command_term.configure_sampling(
+      cfg.params["mode_probabilities"],
+      cfg.params["linear_speed_band"],
+      cfg.params["yaw_speed_band"],
+    )
+    self._window_reward_sum = 0.0
+    self._window_error_sum = 0.0
+    self._window_step_count = 0
+    self._window_episode_count = 0
+    self._last_mean_tracking_reward = 0.0
+    self._last_mean_error = 0.0
+    self._last_update_step_count = 0
+    self._last_update_episode_count = 0
+
+  def __call__(self, env, env_ids, **_kwargs) -> dict[str, float]:
+    ids = _resolve_env_ids(env, env_ids)
+    term = self._command_term
+    valid = (term.curriculum_steps[ids] > 0) & (env.episode_length_buf[ids] > 0)
+    selected = ids[valid]
+    # One transfer per reset batch, never a per-step GPU scalar synchronization.
+    reward_sum, error_sum, steps, episodes = torch.stack((
+      term.curriculum_tracking_reward_sum[selected].sum(),
+      term.curriculum_xy_error_sum[selected].sum(),
+      term.curriculum_steps[selected].sum(),
+      valid.sum().to(term.task_steps.dtype),
+    )).cpu().tolist()
+    self._window_reward_sum += reward_sum
+    self._window_error_sum += error_sum
+    self._window_step_count += int(steps)
+    self._window_episode_count += int(episodes)
+    sampling_metrics = term.sampling_metrics(ids)
+
+    updated = 0.0
+    promoted = 0.0
+    if self._window_episode_count >= self._update_every_episodes:
+      self._last_mean_tracking_reward = self._window_reward_sum / self._window_step_count
+      self._last_mean_error = self._window_error_sum / self._window_step_count
+      self._last_update_step_count = self._window_step_count
+      self._last_update_episode_count = self._window_episode_count
+      if self._last_mean_tracking_reward > self._reward_up_threshold and self._level < 1.0:
+        self._level = min(1.0, self._level + self._level_step)
+        self._apply_level()
+        # Do not let unfinished episodes or in-flight old commands mix the
+        # previous range into the next mastery window.
+        term.advance_curriculum_range()
+        promoted = 1.0
+      self._window_reward_sum = 0.0
+      self._window_error_sum = 0.0
+      self._window_step_count = 0
+      self._window_episode_count = 0
+      updated = 1.0
+
+    state = {
+      "level": self._level,
+      "last_mean_tracking_reward": self._last_mean_tracking_reward,
+      "last_mean_error": self._last_mean_error,
+      "reward_up_threshold": self._reward_up_threshold,
+      "episodes_since_update": float(self._window_episode_count),
+      "steps_since_update": float(self._window_step_count),
+      "last_update_episodes": float(self._last_update_episode_count),
+      "last_update_steps": float(self._last_update_step_count),
+      "updated": updated,
+      "promoted": promoted,
+      **sampling_metrics,
+    }
+    for name in self._RANGE_NAMES:
+      lo, hi = getattr(term.cfg.ranges, name)
       state[f"{name}_min"], state[f"{name}_max"] = lo, hi
     return state
 

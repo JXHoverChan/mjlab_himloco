@@ -1,6 +1,6 @@
-"""Task registrations included in this Go2 HIM project."""
+"""Local tasks. Registration is explicit so pure MDP metrics work in Isaac Lab."""
 
-# Keep the published repository focused on the runnable Go2 HIM task. The
-# generic mjlab task importer would also discover local task experiments that
-# are intentionally not part of this repository.
-from src.tasks.velocity.config import go2 as _go2  # noqa: F401
+
+def register_tasks():
+  """Register the project's Go2 tasks once using Python's normal module cache."""
+  from src.tasks.velocity.config import go2  # noqa: F401

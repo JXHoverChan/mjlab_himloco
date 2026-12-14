@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import glob
 import math
 import os
+from pathlib import Path
 import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -42,6 +44,119 @@ def _read_u8(fd: int, request: int) -> int:
   value = bytearray(1)
   fcntl.ioctl(fd, request, value)
   return value[0]
+
+
+def _read_joystick_name(fd: int) -> str:
+  buffer = bytearray(128)
+  fcntl.ioctl(fd, _js_ioctl(0x13, len(buffer)), buffer)
+  return bytes(buffer).split(b"\0", 1)[0].decode("utf-8", errors="replace")
+
+
+def probe_joystick_info(device: str) -> tuple[str, int, int] | None:
+  """Return ``(name, axis_count, button_count)`` for a readable ``/dev/input/js*`` node."""
+  try:
+    fd = os.open(device, os.O_RDONLY | os.O_NONBLOCK)
+  except OSError:
+    return None
+  try:
+    name = _read_joystick_name(fd)
+    axis_count = _read_u8(fd, _js_ioctl(0x11, 1))
+    button_count = _read_u8(fd, _js_ioctl(0x12, 1))
+    return name, axis_count, button_count
+  except OSError:
+    return None
+  finally:
+    os.close(fd)
+
+
+_NON_GAMEPAD_TOKENS = (
+  "link-km",
+  "keyboard",
+  "mouse",
+  "wireless link",
+  "consumer control",
+  "touchpad",
+  "trackpoint",
+  "pen",
+  "stylus",
+  "imu",
+  "accelerometer",
+)
+_GAMEPAD_TOKENS = (
+  "gamepad",
+  "controller",
+  "joystick",
+  "xbox",
+  "dualshock",
+  "dualsense",
+  "betop",
+  "bei tong",
+  "logitech",
+  "8bitdo",
+  "flydigi",
+  "gulikit",
+)
+
+
+def _score_joystick_candidate(device: str, name: str, axes: int, buttons: int) -> float:
+  lower = name.lower()
+  is_non_gamepad = any(tok in lower for tok in _NON_GAMEPAD_TOKENS)
+  is_gamepad = (not is_non_gamepad) and (
+    any(tok in lower for tok in _GAMEPAD_TOKENS) or (axes >= 4 and buttons >= 8)
+  )
+  score = 100.0 if (not is_non_gamepad and any(tok in lower for tok in _GAMEPAD_TOKENS)) else (
+    20.0 if is_gamepad else (-100.0 if is_non_gamepad else 0.0)
+  )
+  suffix = device.rsplit("js", 1)[-1]
+  dev_idx = int(suffix) if suffix.isdigit() else 999
+  return score + 0.1 * min(axes, 16) + 0.01 * min(buttons, 32) - 1e-4 * dev_idx
+
+
+def select_joystick_device(
+  requested: str | None = "auto",
+  candidates: list[tuple[str, str, int, int]] | None = None,
+) -> str:
+  """Auto-select a genuine gamepad from ``/dev/input/js*`` while skipping KM/receiver nodes."""
+  req = (requested or "auto").strip()
+  is_auto = req.lower() in ("", "auto")
+  if not is_auto:
+    if candidates is None and Path(req).exists():
+      return req
+    if candidates is not None and any(dev == req for dev, *_ in candidates):
+      return req
+
+  if candidates is None:
+    def _sort_key(path: str) -> tuple[int, int | str]:
+      tail = path.rsplit("js", 1)[-1]
+      return (0, int(tail)) if tail.isdigit() else (1, path)
+
+    probed: list[tuple[str, str, int, int]] = []
+    for path in sorted(glob.glob("/dev/input/js*"), key=_sort_key):
+      info = probe_joystick_info(path)
+      if info is not None:
+        probed.append((path, info[0], info[1], info[2]))
+  else:
+    probed = list(candidates)
+
+  if not probed:
+    return "/dev/input/js0" if is_auto else req
+
+  scored = [
+    (_score_joystick_candidate(dev, name, axes, buttons), dev, name, axes, buttons)
+    for dev, name, axes, buttons in probed
+  ]
+  scored.sort(key=lambda item: item[0], reverse=True)
+  _, best_dev, best_name, best_axes, best_buttons = scored[0]
+  skipped = [f"{dev} ({name.strip()}, {ax}x{btn})" for _, dev, name, ax, btn in scored[1:]]
+  msg = (
+    f"[APT-RL Play] Selected joystick: {best_dev} ({best_name.strip()}, axes={best_axes}, buttons={best_buttons})"
+  )
+  if not is_auto and best_dev != req:
+    msg += f" [requested {req} unavailable]"
+  if skipped:
+    msg += f"; skipped {', '.join(skipped)}"
+  print(msg, flush=True)
+  return best_dev
 
 
 def _apply_deadzone(value: float, deadzone: float) -> float:
@@ -172,9 +287,20 @@ class LinuxJoystick:
 
   def _read_name(self) -> str:
     assert self._fd is not None
-    buffer = bytearray(128)
-    fcntl.ioctl(self._fd, _js_ioctl(0x13, len(buffer)), buffer)
-    return bytes(buffer).split(b"\0", 1)[0].decode("utf-8", errors="replace")
+    return _read_joystick_name(self._fd)
+
+  def has_active_input(self, axis_threshold: float | None = None) -> bool:
+    """Return True if any mapped stick axis or button currently has active input."""
+    self._poll_events()
+    thresh = max(self.settings.deadzone + 0.08, 0.16) if axis_threshold is None else float(axis_threshold)
+    stick_axes = (
+      self.settings.forward_axis,
+      self.settings.lateral_axis,
+      self.settings.yaw_axis,
+    )
+    if any(abs(self._axes.get(ax, 0.0)) > thresh for ax in stick_axes):
+      return True
+    return any(self._buttons.values())
 
   def _validate_axis_settings(self) -> None:
     for label, axis in (

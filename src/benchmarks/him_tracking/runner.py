@@ -21,6 +21,8 @@ from src.benchmarks.blind_loco.runner import ROOT, array_sha, compiled_physics_s
 
 from .protocol import (DURATION_SECONDS, PATCH_SIZE, SETTLE_SECONDS, STEP_DT,
                        command_sha, conditions, contract, execution_sha, terrain_bank, test_plan)
+from src.tasks.velocity.mdp.epte import EpteAccumulator, EpteConfig
+from . import epte_results
 from .results import SCHEMA, create_report, open_results, store
 from .terrains import make_environment_cfg, spawn_offsets
 
@@ -60,6 +62,8 @@ def evaluate_batch(env, actor, condition, tests, repeat, seed, bank, begin, clip
   angular_sum = torch.zeros_like(linear_sum)
   samples = torch.zeros(n, device=env.device, dtype=torch.long)
   end_time = torch.zeros(n, device=env.device)
+  epte = EpteAccumulator(n, planned, env.device)
+  epte.clear(slice(None))
   robot, thighs = env.scene["robot"], env.scene["thigh"]
   started = time.perf_counter()
   for step in range(settle_steps+planned):
@@ -94,6 +98,9 @@ def evaluate_batch(env, actor, condition, tests, repeat, seed, bank, begin, clip
       np.savez_compressed(output/f"physics_nonfinite_{condition.name}_{repeat}_{begin}_{step}.npz",
                           ids=(bad+begin).cpu().numpy(), qpos=env.sim.data.qpos[bad].cpu().numpy(),
                           qvel=env.sim.data.qvel[bad].cpu().numpy())
+    epte.invalid |= valid & ~finite
+    if step >= settle_steps:
+      epte.update(velocity, yaw, command, fail, mask=valid)
     elapsed = max(0., (step-settle_steps+1)*STEP_DT)
     if step >= settle_steps:
       xy, angular = tracking_errors(velocity, yaw, command)
@@ -129,6 +136,7 @@ def evaluate_batch(env, actor, condition, tests, repeat, seed, bank, begin, clip
                  "angular_error": angular[i]/counts[i] if counts[i] else None,
                  "samples": counts[i], "survival": int(survival[i]),
                  "failure": ",".join(name for name in flags if failure[name][i]), "end_time_s": endings[i]})
+  epte_results.attach_rows(rows, epte)
   return rows, time.perf_counter()-started
 
 
@@ -144,16 +152,23 @@ def run_benchmark(checkpoint, output, label="HIM baseline", tests=4096, repeats=
   if any(path.name not in ("command.json", "benchmark.log") for path in output.iterdir()):
     raise FileExistsError("Refusing to overwrite an existing evaluation directory")
   configure_torch_backends()
+  from src.tasks.velocity.mdp.observations import apply_saved_phase_observation
+
   actor, history, checkpoint_info = load_policy(checkpoint, device)
+  saved_env_path = checkpoint.parent / "params" / "env.yaml"
   original = state_sha(actor)
   snapshot, _ = software_snapshot(device)
   sources = {str(path.relative_to(ROOT)): sha_file(path) for path in Path(__file__).parent.glob("*.py")}
   sources["scripts/benchmark_him_tracking.py"] = sha_file(ROOT/"scripts/benchmark_him_tracking.py")
+  sources["src/tasks/velocity/mdp/epte.py"] = sha_file(ROOT/"src/tasks/velocity/mdp/epte.py")
+  sources["src/tasks/velocity/mdp/observations.py"] = sha_file(ROOT/"src/tasks/velocity/mdp/observations.py")
+  for name in ("src/tasks/__init__.py", "src/tasks/velocity/mdp/__init__.py"):
+    sources[name] = sha_file(ROOT/name)
   snapshot["source_sha256"].update(sources)
   manifest = {"status": "running", "started": now(), "label": label, "checkpoint": checkpoint_info,
               "protocol": protocol, "protocol_sha256": digest(protocol), "batch_size": batch_size,
               "execution_sha256": execution_sha(snapshot, batch_size),
-              "software": snapshot, "compiled_physics": {}, "policy_unchanged": None, "trials": 0}
+              "software": snapshot, "epte_contract": EpteConfig().contract(), "compiled_physics": {}, "policy_unchanged": None, "trials": 0}
   write_json(output/"protocol.json", protocol)
   write_json(output/"manifest.json", manifest)
   for relative in snapshot["source_sha256"] | snapshot["robot_asset_sha256"]:
@@ -170,6 +185,10 @@ def run_benchmark(checkpoint, output, label="HIM baseline", tests=4096, repeats=
     for kind in terrain_types:
       bank = terrain_bank(kind)
       cfg = make_environment_cfg(bank, batch_size, history, seed)
+      phase_mode = apply_saved_phase_observation(
+        cfg, saved_env_path if saved_env_path.is_file() else None
+      )
+      manifest["phase_mode"] = phase_mode
       dump_yaml(output/f"env_{kind}.yaml", cfg)
       print(f"[HIM TRACKING] build {kind}: physical worlds={batch_size}, tests={tests}, trials/test={repeats}", flush=True)
       env = ManagerBasedRlEnv(cfg, device=device)

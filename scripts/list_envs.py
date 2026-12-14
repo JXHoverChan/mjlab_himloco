@@ -18,6 +18,8 @@ def list_environments(keyword: str | None = None):
   table.title = "Available Environments in mjlab"
   table.align["Task ID"] = "l"
 
+  from src.tasks import register_tasks
+  register_tasks()
   all_tasks = list_tasks()
   idx = 0
   for task_id in all_tasks:

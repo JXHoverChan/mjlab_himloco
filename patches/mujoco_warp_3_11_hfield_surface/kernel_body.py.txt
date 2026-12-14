@@ -1,0 +1,84 @@
+    # see MuJoCo mjc_ConvexHField
+    geom1_dataid = geom_dataid[worldid % geom_dataid.shape[0], g1]
+
+    # height field subgrid
+    nrow = hfield_nrow[geom1_dataid]
+    ncol = hfield_ncol[geom1_dataid]
+    size = hfield_size[geom1_dataid]
+    adr = hfield_adr[geom1_dataid]
+
+    # subgrid
+    x_scale = 0.5 * float(ncol - 1) / size[0]
+    y_scale = 0.5 * float(nrow - 1) / size[1]
+    cmin = wp.max(0, int(wp.floor((xmin + size[0]) * x_scale)))
+    cmax = wp.min(ncol - 1, int(wp.ceil((xmax + size[0]) * x_scale)))
+    rmin = wp.max(0, int(wp.floor((ymin + size[1]) * y_scale)))
+    rmax = wp.min(nrow - 1, int(wp.ceil((ymax + size[1]) * y_scale)))
+
+    dx = (2.0 * size[0]) / float(ncol - 1)
+    dy = (2.0 * size[1]) / float(nrow - 1)
+
+    # height field z in geom2's frame
+    up = wp.transpose(geom2.rot) @ wp.vec3(0.0, 0.0, 1.0)
+
+    collision_pairid = collision_pairid_in[collisionid]
+
+    # as MuJoCo C, write the contact of every triangle in contact, up to MJ_MAXCONPAIR
+    ncon = int(0)
+    for r in range(rmin, rmax):
+      for c in range(cmin + 1, cmax + 1):
+        for i in range(2):
+          ta, tb, tc = hfield_triangle(hfield_data, adr, ncol, size, dx, dy, r, c, i)
+
+          # triangle height test
+          if wp.max(wp.max(ta[2], tb[2]), tc[2]) + margin < zmin:
+            continue
+
+          found, dist, pos, normal = hfield_cell_contact(geom2, geomtype2, up, ta, tb, tc, hfield_data, adr, nrow, ncol, size)
+          if not found or dist >= margin + gap:
+            continue
+
+          if ncon == MJ_MAXCONPAIR:
+            if wp.static(warn_overflow):
+              wp.printf(
+                "height field collision overflow, number of collisions >= %u - please adjust resolution: \n"
+                "decrease the number of hfield rows/cols or modify size of colliding geom\n"
+                "To disable the print warning: m.opt.warn_overflow &= ~mjw.OverflowType.HFIELD (or = 0 for all)\n",
+                MJ_MAXCONPAIR,
+              )
+            wp.atomic_or(overflow_out, worldid, OverflowType.HFIELD)
+            return
+
+          write_contact(
+            naconmax_in,
+            ncon,
+            dist,
+            hf_mat @ pos + hf_pos,
+            make_frame(hf_mat @ normal),
+            margin,
+            gap,
+            condim,
+            friction,
+            solref,
+            solreffriction,
+            solimp,
+            geoms,
+            collision_pairid,
+            worldid,
+            contact_dist_out,
+            contact_pos_out,
+            contact_frame_out,
+            contact_includemargin_out,
+            contact_friction_out,
+            contact_solref_out,
+            contact_solreffriction_out,
+            contact_solimp_out,
+            contact_dim_out,
+            contact_geom_out,
+            contact_efc_address_out,
+            contact_worldid_out,
+            contact_type_out,
+            contact_geomcollisionid_out,
+            nacon_out,
+          )
+          ncon += 1

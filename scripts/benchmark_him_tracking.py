@@ -1,5 +1,9 @@
 """Run the HIM Table-3-style tracking protocol and compare our own policies."""
 
+from src.mujoco_warp_runtime import configure_runtime, verify_runtime
+
+configure_runtime()
+
 import argparse
 from datetime import datetime
 import json
@@ -56,9 +60,11 @@ def main():
     parser.error(f"Missing checkpoint: {checkpoint}")
   output = (args.output_dir or root/stamp).resolve()
   if args.worker:
+    runtime = {**verify_runtime(), "role": "him_tracking_benchmark"}
     from src.benchmarks.him_tracking.runner import run_benchmark
     run_benchmark(checkpoint, output, label=args.label, tests=args.tests, repeats=args.repeats,
                   batch_size=args.batch_size, seed=args.seed, device=args.device, terrain_types=args.terrain_types)
+    (output / "runtime.json").write_text(json.dumps(runtime, indent=2) + "\n")
     return
   output.mkdir(parents=True, exist_ok=False)
   command = [sys.executable, "-u", "-m", "scripts.benchmark_him_tracking", "run", "--worker",

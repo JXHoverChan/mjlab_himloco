@@ -1,7 +1,7 @@
 """RL configuration for Unitree Go2 velocity task."""
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from mjlab.rl import (
   RslRlModelCfg,
@@ -21,6 +21,16 @@ class HIMEncoderCfg:
   activation: str = "elu"
   obs_normalization: bool = True
   predict_velocity: bool = False
+  decouple_velocity_estimator: bool = False
+  velocity_conv_channels: int = 128
+  velocity_conv_dilations: tuple[int, ...] = (1, 1)
+  velocity_hidden_dims: tuple[int, ...] = (256, 128)
+  actor_temporal_channels: int = 0
+  actor_temporal_dim: int = 0
+  actor_temporal_mode: Literal["pool6", "recent6_pool3"] = "pool6"
+  actor_temporal_layernorm: bool = False
+  aux_state_dim: int = 0
+  aux_hidden_dims: tuple[int, ...] = (256, 128)
 
 
 @dataclass
@@ -28,8 +38,15 @@ class HIMAlgorithmCfg(RslRlPpoAlgorithmCfg):
   """PPO configuration plus the HIM auxiliary objective."""
 
   class_name: str = "src.tasks.velocity.rl.himppo:HIM_PPO"
-  encoder_learning_rate: float = 1.0e-3
+  # None follows PPO's adaptive rate, as in the author's HIM implementation.
+  # A number deliberately opts into an independent, fixed auxiliary rate.
+  encoder_learning_rate: float | None = None
   encoder_max_grad_norm: float = 10.0
+  min_learning_rate: float = 1e-5
+  max_learning_rate: float = 1e-2
+  kl_adapt_scope: Literal["minibatch", "iteration"] = "minibatch"
+  rollout_chunks: int = 1
+  gradient_accumulation_steps: int = 1
   num_prototypes: int = 32
   temperature: float = 3.0
   sinkhorn_epsilon: float = 0.05
@@ -45,6 +62,14 @@ class HIMAlgorithmCfg(RslRlPpoAlgorithmCfg):
   target_encoder: HIMEncoderCfg = field(default_factory=HIMEncoderCfg)
   rnd_cfg: dict[str, Any] | None = None
   symmetry_cfg: dict[str, Any] | None = None
+  # HIM-specific actor-only loss; does not reflect PPO/HIM auxiliary transitions.
+  actor_mirror_loss_coef: float = 0.0
+  actor_mirror_chunk_size: int = 4096
+  actor_mirror_phase_negate: bool = False
+  actor_mirror_warmup_iters: int = 0
+  aux_obs_group: str | None = None
+  aux_loss_coef: float = 0.0
+  resume_kl_grace_iters: int = 0
 
 
 def unitree_go2_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
@@ -114,7 +139,6 @@ def unitree_go2_him_runner_cfg() -> RslRlOnPolicyRunnerCfg:
       num_learning_epochs=5,
       num_mini_batches=4,
       learning_rate=1.0e-3,
-      encoder_learning_rate=1.0e-3,
       schedule="adaptive",
       gamma=0.99,
       lam=0.95,
@@ -128,9 +152,10 @@ def unitree_go2_him_runner_cfg() -> RslRlOnPolicyRunnerCfg:
       estimation_loss_coef=1.0,
       swap_loss_coef=1.0,
     ),
-    # 2026-10-19: 2.3 starts from scratch; the version labels a run, not a cfg.
+    # 2026-10-21: 2.4 starts from scratch with revised terrain/self-collisions.
+    # The version labels a run; retain this factory rather than adding versions.
     seed=42,
-    run_name="Go2-HIM-Rough-2.3",
+    run_name="Go2-HIM-Rough-2.4",
     resume=False,
     experiment_name="go2_him",
     save_interval=100,

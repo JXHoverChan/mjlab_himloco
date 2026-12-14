@@ -1,0 +1,379 @@
+{
+  "schema": "himloco.hfield_sphere_regression.v2",
+  "source_failure": "/XYFS02/HDD_POOL/sysu_pww/sysu_pww_2/jxchen/himloco/artifacts/nan_debug/Go2-HIM-LP-ACRL-1.4-r2-pr1613-trackv1.1-size128-t0.1-finite-nativeguard-c9917/failure_20261106_172010_535796_rank0_pid1162716",
+  "source_geoms": [
+    "terrain_16513",
+    "robot/FL_foot_collision"
+  ],
+  "nrow": 1280,
+  "ncol": 1280,
+  "hfield_size": [
+    64.0,
+    64.0,
+    17.285,
+    17.285
+  ],
+  "margin": 0.0,
+  "cases": [
+    {
+      "name": "206780",
+      "sphere_pos": [
+        -227.32025146484375,
+        -32.14059066772461,
+        4.03545618057251
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.32025146484375,
+        -32.14059066772461,
+        4.03545618057251
+      ],
+      "tested_row_range": [
+        318,
+        319
+      ],
+      "tested_col_range": [
+        286,
+        287
+      ]
+    },
+    {
+      "name": "206788",
+      "sphere_pos": [
+        -227.39456176757812,
+        -32.175636291503906,
+        3.964561939239502
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.394561767578125,
+        -32.175636291503906,
+        3.964561939239502
+      ],
+      "tested_row_range": [
+        317,
+        319
+      ],
+      "tested_col_range": [
+        285,
+        287
+      ]
+    },
+    {
+      "name": "206790",
+      "sphere_pos": [
+        -227.40716552734375,
+        -32.180938720703125,
+        3.943441867828369
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.40716552734375,
+        -32.180938720703125,
+        3.943441867828369
+      ],
+      "tested_row_range": [
+        317,
+        319
+      ],
+      "tested_col_range": [
+        285,
+        286
+      ]
+    },
+    {
+      "name": "206791",
+      "sphere_pos": [
+        -227.4134063720703,
+        -32.18513488769531,
+        3.937685251235962
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.41340637207031,
+        -32.18513488769531,
+        3.937685251235962
+      ],
+      "tested_row_range": [
+        317,
+        319
+      ],
+      "tested_col_range": [
+        285,
+        286
+      ]
+    },
+    {
+      "name": "206792",
+      "sphere_pos": [
+        -227.41943359375,
+        -32.189308166503906,
+        3.9349706172943115
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.41943359375,
+        -32.189308166503906,
+        3.9349706172943115
+      ],
+      "tested_row_range": [
+        317,
+        319
+      ],
+      "tested_col_range": [
+        285,
+        286
+      ]
+    },
+    {
+      "name": "206793",
+      "sphere_pos": [
+        -227.39271545410156,
+        -32.19151306152344,
+        3.9278130531311035
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.39271545410156,
+        -32.19151306152344,
+        3.9278130531311035
+      ],
+      "tested_row_range": [
+        317,
+        319
+      ],
+      "tested_col_range": [
+        285,
+        287
+      ]
+    },
+    {
+      "name": "206794",
+      "sphere_pos": [
+        -227.32655334472656,
+        -32.149471282958984,
+        3.920330286026001
+      ],
+      "sphere_radius": 0.022,
+      "hfield_pos": [
+        -192.0,
+        0.0,
+        0.0
+      ],
+      "hfield_quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hfield_matrix": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "local_sphere_pos": [
+        -35.32655334472656,
+        -32.149471282958984,
+        3.920330286026001
+      ],
+      "tested_row_range": [
+        318,
+        319
+      ],
+      "tested_col_range": [
+        286,
+        287
+      ]
+    }
+  ],
+  "notes": "Complete original heightfield, not a bounding-box crop. The older cropped fixture is retained separately for the original CPU/GPU differential reproduction. Surface checks use independent double-precision geometry, not CPU prism contacts.",
+  "ccd_iterations": 200,
+  "ccd_tolerance": 1e-06,
+  "enableflags": 0,
+  "disableflags": 0,
+  "heightfield_data": {
+    "file": "mujoco_warp_hfield_sphere_data.npz",
+    "array": "heightfield",
+    "sha256": "1372a76e50036adb3063c8894452047892309a503ff90b735527460331f9aea0"
+  }
+}

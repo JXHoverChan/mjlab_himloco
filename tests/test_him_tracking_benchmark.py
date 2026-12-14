@@ -130,6 +130,41 @@ class TerrainTests(unittest.TestCase):
         outward_change = neighboring[1, 2]-neighboring[0, 2]
         self.assertLess(outward_change*bank[terrain_type]["sign"], 0.)
 
+  def test_apply_saved_phase_observation_matches_checkpoint_contract(self):
+    from src.benchmarks.blind_loco.environment import phase as legacy_bench_phase
+    from src.tasks.velocity.mdp.observations import adaptive_gait_phase, apply_saved_phase_observation
+
+    cfg = make_environment_cfg(terrain_bank("slopes"), 8, 5, 1)
+    self.assertEqual(apply_saved_phase_observation(cfg, None), "fixed_default")
+    self.assertIs(cfg.observations["actor"].terms["phase"].func, legacy_bench_phase)
+
+    saved_fixed = {"observations": {"actor": {"terms": {"phase": {"func": "src.tasks.velocity.mdp.observations:phase_for_commanded_motion"}}}}}
+    self.assertEqual(apply_saved_phase_observation(cfg, saved_fixed), "fixed_default")
+    self.assertIs(cfg.observations["actor"].terms["phase"].func, legacy_bench_phase)
+
+    saved_adaptive = {
+      "observations": {
+        "actor": {
+          "terms": {
+            "phase": {
+              "func": "src.tasks.velocity.mdp.observations:adaptive_gait_phase",
+              "params": {
+                "command_name": "twist",
+                "freq_base": 1.80,
+                "freq_vel_gain": 0.80,
+                "freq_min": 1.80,
+                "freq_max": 3.50,
+                "yaw_speed_radius": 0.30,
+              },
+            }
+          }
+        }
+      }
+    }
+    self.assertEqual(apply_saved_phase_observation(cfg, saved_adaptive), "adaptive_gait_phase")
+    self.assertIs(cfg.observations["actor"].terms["phase"].func, adaptive_gait_phase)
+    self.assertAlmostEqual(cfg.observations["actor"].terms["phase"].params["freq_base"], 1.80)
+
 
 def fixture_rows(protocol):
   for entry in protocol["conditions"]:

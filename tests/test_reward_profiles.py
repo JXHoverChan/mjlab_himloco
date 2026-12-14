@@ -79,3 +79,4 @@ def test_baseline_v2_round_trip_restores_old_tracking_parameters() -> None:
     assert cfg.rewards["track_angular_velocity"].params["std"] == math.sqrt(.5)
     assert cfg.rewards["stand_still"].func is rewards.stand_still
     assert cfg.rewards["stand_still"].params["command_threshold"] == .1
+

@@ -85,7 +85,8 @@ def run(config: RewardAblationConfig) -> Path:
     digest = _hash_stream(source)
   # Read the actual runner rollout length when computing the sample budget.
   import mjlab.tasks  # noqa: F401
-  import src.tasks  # noqa: F401
+  from src.tasks import register_tasks
+  register_tasks()
   from mjlab.tasks.registry import load_rl_cfg
 
   rollout = load_rl_cfg(config.task).num_steps_per_env

@@ -426,7 +426,8 @@ def summarize(rows, output):
 
 def evaluate(config):
   import mjlab.tasks  # noqa: F401
-  import src.tasks  # noqa: F401
+  from src.tasks import register_tasks
+  register_tasks()
   from mjlab.utils.os import dump_yaml
 
   configure_torch_backends()

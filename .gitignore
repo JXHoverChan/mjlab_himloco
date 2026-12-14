@@ -21,7 +21,9 @@ MUJOCO_LOG.TXT
 *.onnx
 *.mjb
 nan_dump*.npz
+/mujoco_warp.runtime.local.json
 
 # Local SSH credentials. Never commit private or public key files.
 sshkey*
 *GitHub key*
+torchinductor_hcp/

@@ -1,0 +1,14 @@
+{
+  "upstream_pr": "https://github.com/google-deepmind/mujoco_warp/pull/1848",
+  "upstream_commit": "6c18a515ed029cc7dd3a5419d42c4ce98ec22ed0",
+  "upstream_merge_status_at_download": "open, not merged; independently validated backport required",
+  "upstream_collision_convex_sha256": "7d8e8eeaf1e63e6cef293f8e0db71108a429f834f3994c5710768b05665a4d57",
+  "collision_hfield_sha256": "7e8c930b2adbda4353c4955fbab01b3f7d76e7af4e7a01aff6c09ef4410c8270",
+  "kernel_body_sha256": "56ac71c144c254e9935cfc5a3251c97ebd071c90e998affa1b06ccaf70071e47",
+  "compatibility_adaptations": [
+    "Keep the 3.11.0 kernel signature and dispatcher; only replace its heightfield solve body",
+    "Omit two adhesion arguments unavailable in MuJoCo-Warp 3.11.0",
+    "Use 3.11.0 boolean warn_overflow instead of the newer per-type bit mask"
+  ],
+  "general_convex_gjk_epa_changed": false
+}

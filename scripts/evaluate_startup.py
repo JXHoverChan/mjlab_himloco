@@ -58,7 +58,8 @@ def _fixed_ranges(term, command: tuple[float, float, float]) -> None:
 
 def evaluate(config: StartupConfig) -> dict:
   import mjlab.tasks  # noqa: F401
-  import src.tasks  # noqa: F401
+  from src.tasks import register_tasks
+  register_tasks()
 
   checkpoint = Path(config.checkpoint_file).expanduser().resolve()
   if not checkpoint.is_file():

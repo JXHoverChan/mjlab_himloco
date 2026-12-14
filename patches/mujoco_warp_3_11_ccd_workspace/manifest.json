@@ -1,0 +1,12 @@
+{
+  "schema": "him-ccd-persistent-workspace-source-v3",
+  "parent_sha256": "b7b0c0a63b84419196634405e414a7d4bc4678cb608bb579b3779b1f8bcfbd3f",
+  "patched_sha256": "2c04e395dd634f707caf78c761051e4158bda9299d923b48876c1d040097b314",
+  "changed_source": "mujoco_warp/_src/collision_convex.py",
+  "unchanged_collision_gjk_sha256": "82e719593331e6ef01c0cf04ec89254c0a4fc6d76ebcc64c6f604cd3a7899f56",
+  "unchanged_collision_hfield_sha256": "7e8c930b2adbda4353c4955fbab01b3f7d76e7af4e7a01aff6c09ef4410c8270",
+  "scope": "Only scratch row ownership and allocation; original capacity, counters, iterations, contact algorithms and geometry retained.",
+  "requires_gpu_contact_equivalence": true,
+  "previous_implementation_rejected": "v1 used wp.tid() inside a Warp helper. v2 left epa_face_in[ccdid, multiccd_idx] and failed the grid-stride GPU workload with CUDA 700; v3 indexes all 17 scratch arrays by the execution lane and adds AST enforcement.",
+  "requires_workspace_index_ast_validation": true
+}

@@ -36,6 +36,8 @@ class ExportSceneCfg:
 
 def export_scene(cfg: ExportSceneCfg) -> None:
   """Export a task scene or entity to a directory."""
+  from src.tasks import register_tasks
+  register_tasks()
   task_ids = list_tasks()
   target = ENTITY_ALIASES.get(cfg.target, cfg.target)
 

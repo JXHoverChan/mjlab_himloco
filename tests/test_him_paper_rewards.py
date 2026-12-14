@@ -106,13 +106,15 @@ class HIMPaperRewardTests(unittest.TestCase):
       "robot": SimpleNamespace(data=SimpleNamespace(joint_vel=velocity)),
     })
     term = rewards.him_joint_acceleration_l2(RewardTermCfg(func=rewards.him_joint_acceleration_l2, weight=1), env)
-    torch.testing.assert_close(term(env), torch.tensor([12500., 62500.]))
+    torch.testing.assert_close(term(env), torch.zeros(2))
     velocity += 1
     torch.testing.assert_close(term(env), torch.full((2,), 5000.))
     term.reset(torch.tensor([0]))
-    torch.testing.assert_close(term(env), torch.tensor([32500., 0.]))
+    torch.testing.assert_close(term(env), torch.tensor([0., 0.]))
+    velocity[0] += 1
+    torch.testing.assert_close(term(env), torch.tensor([5000., 0.]))
     term.reset()
-    torch.testing.assert_close(term(env), (velocity / .02).square().sum(dim=1))
+    torch.testing.assert_close(term(env), torch.zeros(2))
 
   def test_switching_back_to_old_profiles_restores_every_old_weight(self):
     cfg = HIMloco_Go2_env_cfg(reward_profile="paper_aligned")
@@ -122,7 +124,9 @@ class HIMPaperRewardTests(unittest.TestCase):
         apply_him_reward_profile(cfg, profile)
         self.assertEqual({k: v.weight for k, v in cfg.rewards.items()},
                          {k: v.weight for k, v in reference.rewards.items()})
-        self.assertIs(cfg.rewards["joint_acc_l2"].func, envs_mdp.joint_acc_l2)
+        expected_acceleration = (rewards.him_joint_acceleration_l2 if profile == "baseline_v2"
+                                 else envs_mdp.joint_acc_l2)
+        self.assertIs(cfg.rewards["joint_acc_l2"].func, expected_acceleration)
         self.assertNotIn("foot_clearance", cfg.rewards)
         for name, term in cfg.rewards.items():
           self.assertIs(term.func, reference.rewards[name].func)

@@ -13,6 +13,8 @@ import numpy as np
 from src.benchmarks.blind_loco.policy import sha_file
 from src.benchmarks.blind_loco.report import write_csv, write_json
 
+from . import epte_results
+
 from .protocol import (Condition, command_sha, contract_sha,
                        execution_sha, test_plan)
 
@@ -48,6 +50,7 @@ def store(connection, rows):
   with connection:
     connection.executemany(f"INSERT INTO trials VALUES ({','.join('?' for _ in FIELDS)})",
                            [tuple(row[field] for field in FIELDS) for row in rows])
+  epte_results.store(connection, rows)
 
 
 def table_rows(connection, protocol, level=None):
@@ -190,6 +193,7 @@ def create_report(output, connection, manifest):
             "外力、观测噪声及动力学随机化。`protocol.json` 是完整条件定义。",
             "原始回合数据在 `trials.sqlite`；主表在 `tracking_table.csv/json/html`；"
             "等级分表在 `level_details.csv`。", ""]
+  lines += [epte_results.write_report(output, connection)]
   (output/"report.md").write_text("\n".join(lines))
   return rows
 
@@ -266,6 +270,8 @@ def verify_run(directory):
         number = row[metric]
         if (number is None) != (row["samples"] == 0) or (number is not None and (not math.isfinite(number) or number < 0)):
           raise ValueError("Invalid tracking error")
+    epte_results.verify(db, required="epte_contract" in manifest, planned_steps=horizon,
+                        definition=manifest.get("epte_contract"))
     if table_rows(db, protocol) != json.loads((directory/"tracking_table.json").read_text()):
       raise ValueError("Tracking table differs from raw trials")
   return {"status": "verified", "conditions": len(names), "trials": planned,

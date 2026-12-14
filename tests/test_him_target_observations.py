@@ -25,7 +25,8 @@ class HIMTargetObservationTests(unittest.TestCase):
         self.assertIn("command", source.terms)
         self.assertIn("phase", source.terms)
         self.assertNotIn("base_lin_vel", source.terms)
-        self.assertEqual(source.history_length, 5)
+        # Preserve the current pure-HIM setting; LP-ACRL independently uses 5.
+        self.assertEqual(source.history_length, 6)
         self.assertFalse(source.flatten_history_dim)
         self.assertEqual(list(target.terms), [
           "base_ang_vel", "projected_gravity", "joint_pos", "joint_vel",
@@ -54,16 +55,72 @@ class HIMTargetObservationTests(unittest.TestCase):
     }, batch_size=[4])
 
   @staticmethod
-  def algorithm(obs):
+  def algorithm(obs, **algorithm_overrides):
     cfg = asdict(unitree_go2_him_runner_cfg())
     cfg["num_steps_per_env"] = 2
     for name in ("actor", "critic"):
       cfg[name]["hidden_dims"] = (16,)
     cfg["algorithm"].update(num_learning_epochs=1, num_mini_batches=1, schedule="fixed")
+    cfg["algorithm"].update(algorithm_overrides)
     for name in ("source_encoder", "target_encoder"):
       cfg["algorithm"][name]["hidden_dims"] = (16,)
     env = SimpleNamespace(num_envs=4, num_actions=12)
     return HIM_PPO.construct_algorithm(obs, env, cfg, "cpu")
+
+  def test_successful_rollout_update_counter_is_saved_and_restored(self):
+    obs = self.observations()
+    alg = self.algorithm(obs)
+    self.assertEqual(alg.completed_learning_iterations, 0)
+    with torch.no_grad():
+      for _ in range(2):
+        alg.act(obs)
+        obs = self.observations()
+        alg.process_env_step(obs, torch.ones(4), torch.zeros(4, dtype=torch.bool), {})
+      alg.compute_returns(obs)
+    alg.update()
+    self.assertEqual(alg.completed_learning_iterations, 1)
+    package = deepcopy(alg.save())
+    self.assertEqual(package["completed_learning_iterations"], 1)
+    restored = self.algorithm(obs)
+    restored.load(package, load_cfg=None, strict=True)
+    self.assertEqual(restored.completed_learning_iterations, 1)
+    # Legacy labels cannot distinguish a fresh run from repeated resumes.
+    del package["completed_learning_iterations"]
+    restored.load(package, load_cfg=None, strict=True)
+    self.assertIsNone(restored.completed_learning_iterations)
+    self.assertNotIn("completed_learning_iterations", restored.save())
+
+  def test_default_encoder_uses_the_adaptive_ppo_learning_rate_and_restores_it(self):
+    torch.manual_seed(91)
+    obs = self.observations()
+    alg = self.algorithm(obs, schedule="adaptive", encoder_learning_rate=None)
+    with torch.no_grad():
+      for _ in range(2):
+        alg.act(obs)
+        obs = self.observations()
+        alg.process_env_step(obs, torch.ones(4), torch.zeros(4, dtype=torch.bool), {})
+      alg.compute_returns(obs)
+      # A deliberately large policy change makes the public update reduce LR.
+      alg.actor.mlp[-1].bias.add_(10.)
+    losses = alg.update()
+    self.assertTrue(all(math.isfinite(value) for value in losses.values()))
+    self.assertAlmostEqual(alg.learning_rate, 1.e-3 / 1.5)
+    self.assertAlmostEqual(alg.encoder_optimizer.param_groups[0]["lr"], alg.learning_rate)
+    saved = deepcopy(alg.save())
+    # Older packages may contain an encoder rate left at the original 1e-3.
+    saved["encoder_optimizer_state_dict"]["param_groups"][0]["lr"] = 1.e-3
+    restored = self.algorithm(obs, encoder_learning_rate=None)
+    restored.load(saved, load_cfg=None, strict=True)
+    self.assertAlmostEqual(restored.encoder_optimizer.param_groups[0]["lr"], alg.learning_rate)
+
+  def test_an_explicit_encoder_learning_rate_remains_independent(self):
+    obs = self.observations()
+    alg = self.algorithm(obs, encoder_learning_rate=4.e-4)
+    saved = alg.save()
+    saved["ppo_optimizer_state_dict"]["param_groups"][0]["lr"] = 2.e-5
+    saved["encoder_optimizer_state_dict"]["param_groups"][0]["lr"] = 9.e-3
+    alg.load(saved, load_cfg=None, strict=True)
+    self.assertAlmostEqual(alg.encoder_optimizer.param_groups[0]["lr"], 4.e-4)
 
   def test_distinct_input_dimensions_preserve_next_state_alignment_and_update(self):
     torch.manual_seed(17)

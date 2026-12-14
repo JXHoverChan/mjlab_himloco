@@ -3,6 +3,7 @@ import torch
 from types import SimpleNamespace
 
 from src.tasks.velocity.config.go2.env_cfgs import HIMloco_Go2_env_cfg
+from src.tasks.velocity.mdp import rewards
 from src.tasks.velocity.mdp.terminations import out_of_terrain_bounds
 
 
@@ -93,3 +94,8 @@ def test_tracking_precision_has_independent_forward_lateral_and_yaw_scales():
   env.scene["robot"].data.root_link_ang_vel_b[:, :2] = 1.
   assert torch.equal(linear.func(env, **linear.params), torch.ones(5))
   assert torch.equal(angular.func(env, **angular.params), torch.ones(5))
+
+
+def test_baseline_v2_joint_acceleration_uses_policy_interval_estimate():
+  cfg = HIMloco_Go2_env_cfg(reward_profile="baseline_v2")
+  assert cfg.rewards["joint_acc_l2"].func is rewards.him_joint_acceleration_l2
